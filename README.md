@@ -59,6 +59,7 @@ This API was designed following modern backend engineering principles:
 - OpenAPI documentation
 - Health checks
 - Metrics & observability
+- Distributed tracing
 
 ---
 
@@ -77,6 +78,11 @@ src/
 │
 ├── common/
 │   └── middleware/
+│
+├── telemetry/
+│   ├── tracing.ts
+│   ├── telemetry.module.ts
+│   └── index.ts
 │
 ├── shared/
 │   ├── database/
@@ -139,6 +145,8 @@ test/
 - Pino Logger
 - Prometheus Metrics
 - Request Correlation
+- OpenTelemetry Tracing
+- Jaeger
 
 ## Testing
 
@@ -269,6 +277,17 @@ Features:
 - Business metrics
 - Latency metrics
 
+## ✅ Phase 19 — Distributed Tracing
+
+Features:
+
+- OpenTelemetry SDK
+- OTLP Exporter
+- Jaeger Integration
+- Auto-instrumentation (HTTP, Express, NestJS, PostgreSQL, Pino)
+- Trace ID correlation in logs
+- Graceful shutdown
+
 ---
 
 # Banking Features
@@ -288,6 +307,7 @@ Implemented features:
 - Swagger Documentation
 - Health Checks
 - Metrics Monitoring
+- Distributed Tracing
 
 ---
 
@@ -352,6 +372,8 @@ Implemented observability features:
 - Business counters
 - Latency tracking
 - Health checks
+- Distributed tracing (OpenTelemetry + Jaeger)
+- Trace ID correlation in logs
 
 Metrics examples:
 
@@ -369,6 +391,47 @@ GET /metrics
 GET /api/v1/health
 GET /api/v1/health/database
 ```
+
+## Jaeger (Distributed Tracing)
+
+Start Jaeger:
+
+```bash
+docker compose up jaeger -d
+```
+
+Open Jaeger UI:
+
+```
+http://localhost:16686
+```
+
+Traces are automatically collected for:
+
+- HTTP requests
+- Express routes
+- NestJS handlers
+- PostgreSQL queries (via Prisma)
+- Pino logs (trace ID correlation)
+
+Log output with trace correlation:
+
+```json
+{
+  "traceId": "2b5b7d8f8a6c4f5d...",
+  "spanId": "c6fd2c61...",
+  "requestId": "uuid",
+  "method": "POST",
+  "url": "/api/v1/transactions/transfer",
+  "statusCode": 200
+}
+```
+
+Troubleshooting:
+
+- If no traces appear, ensure Jaeger is running on port 4318
+- Check that `import './telemetry/tracing'` is the first import in `main.ts`
+- Set `OTEL_EXPORTER_OTLP_ENDPOINT` env var to override default endpoint
 
 ---
 
@@ -439,6 +502,7 @@ GET /metrics
 | CI/CD             | ✅     |
 | Health Checks     | ✅     |
 | Observability     | ✅     |
+| Dist. Tracing     | ✅     |
 | AWS Deployment    | 🚧     |
 
 ---
@@ -518,7 +582,6 @@ Testing tools:
 
 Planned future phases:
 
-- OpenTelemetry Distributed Tracing
 - Grafana Dashboards
 - Docker Production Setup
 - AWS Deployment

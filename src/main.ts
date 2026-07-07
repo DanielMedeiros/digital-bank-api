@@ -1,3 +1,4 @@
+import './telemetry/tracing';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import helmet from 'helmet';

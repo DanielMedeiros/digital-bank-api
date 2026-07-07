@@ -31,5 +31,14 @@ services:
     volumes:
       - grafana-storage:/var/lib/grafana
 
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    container_name: digital-bank-jaeger
+    ports:
+      - '16686:16686'
+      - '4318:4318'
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+
 volumes:
   grafana-storage:
