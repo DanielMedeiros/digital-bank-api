@@ -37,13 +37,18 @@ import { TelemetryModule } from './telemetry';
                 target: 'pino-pretty',
               }
             : undefined,
-        mixin() {
+        customProps(req: any) {
           const span = trace.getSpan(context.active());
+          const props: Record<string, string> = {};
           if (span) {
-            const { traceId, spanId } = span.spanContext();
-            return { traceId, spanId };
+            const spanContext = span.spanContext();
+            props.traceId = spanContext.traceId;
+            props.spanId = spanContext.spanId;
           }
-          return {};
+          if (req?.requestId) {
+            props.requestId = req.requestId;
+          }
+          return props;
         },
       },
     }),

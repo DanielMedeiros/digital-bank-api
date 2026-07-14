@@ -366,8 +366,8 @@ Implemented security mechanisms:
 
 Implemented observability features:
 
-- Structured JSON logs
-- Request correlation
+- Structured JSON logs (Pino)
+- Request correlation (Request ID)
 - Prometheus metrics
 - Business counters
 - Latency tracking
@@ -392,46 +392,246 @@ GET /api/v1/health
 GET /api/v1/health/database
 ```
 
-## Jaeger (Distributed Tracing)
+---
 
-Start Jaeger:
+# Distributed Tracing
 
-```bash
-docker compose up jaeger -d
+## What is Distributed Tracing?
+
+Distributed Tracing tracks the lifecycle of a request as it flows through your application. Each request generates a **Trace**, which is composed of multiple **Spans** representing individual operations (HTTP handler, database query, middleware, etc.).
+
+This allows you to:
+
+- Visualize the entire execution flow of a request
+- Identify bottlenecks and slow operations
+- Debug errors by seeing exactly where they occurred
+- Understand the relationship between services and components
+
+## Observability Architecture
+
+```text
+┌─────────────────────────────────────────────────────────────────┐
+│                         Browser / Client                        │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │ HTTP Request
+                               ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      Digital Bank API (NestJS)                  │
+│                                                                 │
+│  ┌──────────────┐  ┌──────────────┐  ┌───────────────────────┐  │
+│  │  Pino Logger  │  │  prom-client │  │  OpenTelemetry SDK    │  │
+│  │  (Logs)       │  │  (Metrics)   │  │  (Traces)            │  │
+│  └──────┬───────┘  └──────┬───────┘  └───────────┬───────────┘  │
+│         │                 │                      │              │
+└─────────┼─────────────────┼──────────────────────┼──────────────┘
+          │                 │                      │
+          ▼                 ▼                      ▼
+   ┌──────────┐     ┌────────────┐          ┌──────────┐
+   │  stdout   │     │ Prometheus │          │  Jaeger  │
+   │  (JSON)   │     │  :9090     │          │  :16686  │
+   └──────────┘     └─────┬──────┘          └──────────┘
+                          │
+                          ▼
+                   ┌────────────┐
+                   │  Grafana   │
+                   │  :3001     │
+                   └────────────┘
 ```
 
-Open Jaeger UI:
+## Components
+
+| Component | Role | Port |
+|-----------|------|------|
+| **OpenTelemetry SDK** | Collects traces automatically from HTTP, Express, and PostgreSQL | — |
+| **OTLP Exporter** | Sends traces from the app to Jaeger via HTTP (protobuf) | 4318 |
+| **Jaeger** | Stores and visualizes traces | 16686 (UI) |
+| **Pino** | Structured JSON logging with trace ID correlation | — |
+| **Prometheus** | Scrapes and stores application metrics | 9090 |
+| **Grafana** | Visualizes metrics from Prometheus | 3001 |
+
+## Auto-Instrumented Operations
+
+The OpenTelemetry SDK automatically instruments the following without any code changes:
+
+| Layer | Instrumentation | What it captures |
+|-------|----------------|------------------|
+| HTTP | `@opentelemetry/instrumentation-http` | All incoming/outgoing HTTP requests |
+| Express | `@opentelemetry/instrumentation-express` | Route matching, middleware execution |
+| PostgreSQL | `@opentelemetry/instrumentation-pg` | SQL queries executed via Prisma |
+| Pino | `@opentelemetry/instrumentation-pino` | Injects trace_id/span_id into log records |
+
+## Getting Started
+
+### 1. Start Infrastructure
+
+```bash
+docker compose up -d
+```
+
+This starts:
+
+- PostgreSQL (port 5432)
+- Prometheus (port 9090)
+- Grafana (port 3001)
+- Jaeger (port 16686)
+
+### 2. Start the Application
+
+```bash
+npm run start:dev
+```
+
+You should see in the console:
+
+```
+🔭 OpenTelemetry tracing initialized
+```
+
+### 3. Make Some Requests
+
+```bash
+# Register a user
+curl -X POST http://localhost:3000/api/v1/users \
+  -H "Content-Type: application/json" \
+  -d '{"name": "John", "email": "john@example.com", "password": "123456"}'
+
+# Login
+curl -X POST http://localhost:3000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "john@example.com", "password": "123456"}'
+```
+
+### 4. View Traces in Jaeger
+
+Open the Jaeger UI:
 
 ```
 http://localhost:16686
 ```
 
-Traces are automatically collected for:
+1. Select **Service**: `digital-bank-api`
+2. Click **Find Traces**
+3. Click on any trace to see the full span hierarchy
 
-- HTTP requests
-- Express routes
-- NestJS handlers
-- PostgreSQL queries (via Prisma)
-- Pino logs (trace ID correlation)
+## Viewing a Trace
 
-Log output with trace correlation:
+When you open a trace for `POST /api/v1/transactions/transfer`, you will see a span hierarchy similar to:
+
+```text
+POST /api/v1/transactions/transfer                  [200ms]
+├── middleware - expressInit                          [0.1ms]
+├── middleware - query                               [0.1ms]
+├── middleware - requestIdMiddleware                  [0.1ms]
+├── request handler - /api/v1/transactions/transfer  [180ms]
+│   ├── pg.query: SELECT (idempotencyKey)            [2ms]
+│   ├── pg.query: BEGIN                              [1ms]
+│   ├── pg.query: SELECT (origin account)            [3ms]
+│   ├── pg.query: SELECT (destination account)       [2ms]
+│   ├── pg.query: UPDATE (debit origin)              [4ms]
+│   ├── pg.query: UPDATE (credit destination)        [3ms]
+│   ├── pg.query: INSERT (transaction record)        [3ms]
+│   ├── pg.query: INSERT (idempotency key)           [2ms]
+│   └── pg.query: COMMIT                             [1ms]
+```
+
+Each span shows:
+
+- **Duration**: How long the operation took
+- **Status**: Success or error
+- **Attributes**: HTTP method, URL, status code, SQL statement, etc.
+
+## Log ↔ Trace Correlation
+
+Every log line emitted during a request automatically includes the `traceId`, `spanId`, and `requestId`:
 
 ```json
 {
-  "traceId": "2b5b7d8f8a6c4f5d...",
-  "spanId": "c6fd2c61...",
-  "requestId": "uuid",
-  "method": "POST",
-  "url": "/api/v1/transactions/transfer",
-  "statusCode": 200
+  "level": 30,
+  "time": 1720000000000,
+  "requestId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "traceId": "9af21d7e8b3c4f5da1b2c3d4e5f67890",
+  "spanId": "ab34ef5678901234",
+  "req": {
+    "method": "POST",
+    "url": "/api/v1/transactions/transfer"
+  },
+  "res": {
+    "statusCode": 200
+  },
+  "msg": "request completed"
 }
 ```
 
-Troubleshooting:
+### Finding a Trace from a Log
 
-- If no traces appear, ensure Jaeger is running on port 4318
-- Check that `import './telemetry/tracing'` is the first import in `main.ts`
-- Set `OTEL_EXPORTER_OTLP_ENDPOINT` env var to override default endpoint
+1. Copy the `traceId` from any log line
+2. Open Jaeger UI: `http://localhost:16686`
+3. Paste the Trace ID in the top-right search bar
+4. The full trace with all spans will appear
+
+### Finding Logs from a Trace
+
+1. Copy the `traceId` from Jaeger
+2. Search your application logs for that Trace ID:
+   ```bash
+   grep "9af21d7e8b3c4f5d" app.log
+   ```
+3. All log lines from that request will be returned
+
+## Correlating Logs, Metrics, and Traces
+
+The three pillars of observability work together:
+
+```text
+┌─────────────────────────────────────────────────────┐
+│                  Request Lifecycle                   │
+│                                                     │
+│  Metrics ──→ "Transfer count increased by 1"        │
+│              "Request latency: 200ms"               │
+│                                                     │
+│  Logs    ──→ "Transfer completed"                   │
+│              traceId: 9af21d7e8b...                 │
+│              requestId: a1b2c3d4...                 │
+│                                                     │
+│  Traces  ──→ POST /transactions/transfer [200ms]    │
+│              ├── pg.query SELECT [3ms]              │
+│              ├── pg.query UPDATE [4ms]              │
+│              └── pg.query INSERT [3ms]              │
+└─────────────────────────────────────────────────────┘
+```
+
+| Pillar | Tool | Use Case |
+|--------|------|----------|
+| **Metrics** | Prometheus + Grafana | "How many transfers happened?" / "What's the P99 latency?" |
+| **Logs** | Pino (stdout) | "What happened during this request?" / "What was the error message?" |
+| **Traces** | OpenTelemetry + Jaeger | "Where did the request spend its time?" / "Which DB query was slow?" |
+
+Workflow example:
+
+1. **Grafana alert** → Transfer latency spiked to 2 seconds
+2. **Prometheus query** → Identify the time window
+3. **Jaeger search** → Find slow traces in that window
+4. **Trace inspection** → See that `pg.query UPDATE` took 1.8s
+5. **Log search** → Find the `traceId` in logs for full context
+
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318/v1/traces` | Jaeger OTLP HTTP endpoint |
+| `OTEL_DEBUG` | `false` | Enable OpenTelemetry diagnostic logging |
+| `NODE_ENV` | `development` | Sets `deployment.environment` resource attribute |
+
+## Troubleshooting
+
+| Problem | Solution |
+|---------|----------|
+| No traces in Jaeger | Ensure Jaeger is running: `docker compose up jaeger -d` |
+| Service not listed in Jaeger | Make at least one HTTP request to the API first |
+| Traces missing DB spans | Verify PostgreSQL is running and the app connected successfully |
+| No traceId in logs | Check that `import './telemetry/tracing'` is the **first** import in `main.ts` |
+| Connection refused on 4318 | Jaeger OTLP port not exposed — check `docker-compose.yml` ports |
+| Debug OTel internals | Set `OTEL_DEBUG=true` environment variable |
 
 ---
 
